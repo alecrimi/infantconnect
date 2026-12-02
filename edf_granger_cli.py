@@ -13,7 +13,7 @@ See edf_effconn_cli.py for all options. Needs effconn.py next to the scripts.
 """
 import sys
 
-from edf_effconn_cli import main
+from .edf_effconn_cli import main
 
 if __name__ == "__main__":
     sys.exit(main(fixed_method="granger"))

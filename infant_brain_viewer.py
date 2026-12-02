@@ -23,12 +23,12 @@ from PySide6.QtWidgets import (
 
 import h5py
 
-from eeg_trace_panel import EEGTracePanel
-from effconn import compute_effective_connectivity
-from bundle_animation import BundleAnimationMixin
-from edf_quality import show_edf_quality_dialog
-from edf_preprocess import show_edf_preprocess_dialog
-from parcellation import ParcellationStore
+from .eeg_trace_panel import EEGTracePanel
+from .effconn import compute_effective_connectivity
+from .bundle_animation import BundleAnimationMixin
+from .edf_quality import show_edf_quality_dialog
+from .edf_preprocess import show_edf_preprocess_dialog
+from .parcellation import ParcellationStore
 
 ROOT = Path(__file__).resolve().parent
 MANIFEST = ROOT / "atlas.json"
@@ -2216,7 +2216,7 @@ def main():
     try:
         # First launch: fetch, extract and index the cortical atlas before the
         # viewer reads atlas.json. Existing installations are checked and reused.
-        from atlas_setup import ensure_atlas_ready
+        from .atlas_setup import ensure_atlas_ready
         if not ensure_atlas_ready():
             return
         window = InfantBrainViewer()

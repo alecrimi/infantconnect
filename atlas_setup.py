@@ -10,7 +10,7 @@ import zipfile
 from PySide6.QtWidgets import QApplication, QProgressDialog
 from PySide6.QtCore import Qt
 
-from generate_cortex import build_manifest
+from .generate_cortex import build_manifest
 
 
 ROOT = Path(__file__).resolve().parent
