@@ -1,0 +1,104 @@
+
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "infant-brain-viewer"
+version = "0.1.8"
+description = "Infant brain visualization, EEG analysis and effective connectivity"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+
+authors = [
+    { name = "Alessandro Crimi" }
+]
+
+keywords = [
+    "infant-brain",
+    "neuroimaging",
+    "EEG",
+    "brain-connectivity",
+    "neuroscience",
+    "PyVista",
+    "LORETA",
+    "MCP-server"
+]
+
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Medical Science Apps.",
+    "Topic :: Scientific/Engineering :: Visualization",
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent"
+]
+
+dependencies = [
+    "numpy",
+    "scipy",
+    "mne",
+    "pyvista",
+    "pyvistaqt",
+    "vtk",
+    "PySide6",
+    "pooch",
+    "nibabel",
+    "edfio",
+    "mcp>=1.28,<2",
+    "h5py>=3.10.0"
+]
+
+[project.urls]
+Homepage = "https://github.com/alecrimi/infantconnect"
+Repository = "https://github.com/alecrimi/infantconnect"
+Issues = "https://github.com/alecrimi/infantconnect/issues"
+
+# Main application and command-line tools.
+# Each referenced module must expose a callable main() function.
+
+[project.scripts]
+infant-brain-viewer = "infant_brain_viewer.infant_brain_viewer:main"
+infant-quality = "infant_brain_viewer.edf_quality_cli:main"
+infant-preprocess = "infant_brain_viewer.edf_preprocess_cli:main"
+infant-granger = "infant_brain_viewer.edf_granger_cli:main"
+infant-transfer-entropy = "infant_brain_viewer.edf_transfer_entropy_cli:main"
+infant-loreta = "infant_brain_viewer.edf_loreta_cli:main"
+infant-mcp = "infant_brain_viewer.mcp_server:main"
+
+# Explicit src-layout configuration.
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["infant_brain_viewer*"]
+
+# Data files included inside the installed Python package.
+
+[tool.setuptools.package-data]
+infant_brain_viewer = [
+    "atlas.json",
+    "**/*.vtk",
+    "**/*.vtp",
+    "**/*.surf",
+    "*.json",
+    "*.png",
+    "data/*",
+    "data/*/*",
+    "data/*/*/*",
+    "tract_atlases/*",
+    "tract_atlases/*/*",
+    "tract_atlases/*/*/*",
+    "mne_templates/*",
+    "mne_templates/*/*",
+    "mne_templates/*/*/*",
+    "parcellation/*",
+    "parcellation/*/*",
+    "UNC_parcellation/*",
+    "UNC_parcellation/*/*"
+]
+
