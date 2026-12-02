@@ -16,6 +16,9 @@ A Python desktop application for visualizing infant brain surfaces from 1 to 72 
 - Canonical views as axial, sagittal, coronal and automatic saving of the scene.
 
 ## Instructions
+To launch the main viewer:  
+python -m infant_brain_viewer.infant_brain_viewer
+
 - Most of the commands are as radio button on top. The Loreta and effective connectivity analysis expect to load a .edf file
 - The view settings and saving options are in the menu at the bottom of the GUI.
 
@@ -141,10 +144,9 @@ The viewer downloads the required infant scalp, skull, and electrode/montage tem
 
 ## Run the viewer
 
-From the repository root, run:
 
 ```bash
-python infant_brain_viewer.py
+python -m infant_brain_viewer.infant_brain_viewer
 ```
 
 Run the command from the repository root after completing the preparation steps above.
