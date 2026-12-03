@@ -1170,7 +1170,7 @@ class InfantBrainViewer(BundleAnimationMixin, QMainWindow):
         # "Show tractography". The installer skips subsequent downloads once the
         # expected cluster_*.vtp files are present.
         try:
-            from tract_setup import ensure_tract_atlas_ready
+            from .tract_setup import ensure_tract_atlas_ready
             if not ensure_tract_atlas_ready(self):
                 return
         except Exception as exc:
