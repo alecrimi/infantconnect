@@ -11,6 +11,7 @@ A Python desktop application for visualizing infant brain surfaces from 1 to 72 
 - Age/template selection for infant head geometry.
 - Overlay of electrodes and tractography for spatial inspection.
 - **LORETA** analysis for source localization inspectioning the time series. This can be for the whole time series or just a selected segment as a seizure.
+- Retrieve gene expression for ROI given a gene querying the Allen ISH Gene map
 - Optional effective-connectivity analysis using **Granger causality** or **transfer entropy** from EEG data.
 - Loading of local atlas and surface files from the repository.
 - It can perform quality check and pre-processing of .edf files
