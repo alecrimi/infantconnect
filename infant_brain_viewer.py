@@ -4,6 +4,9 @@ import traceback
 import sys
 import zipfile
 import re
+import difflib
+import urllib.parse
+import urllib.request
 
 import numpy as np
 import pooch
@@ -18,7 +21,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QSlider, QComboBox, QMessageBox, QCheckBox, QProgressDialog,
-    QFileDialog, QPushButton, QRadioButton, QButtonGroup, QFrame, QSplitter,
+    QFileDialog, QPushButton, QRadioButton, QButtonGroup, QFrame, QSplitter, QLineEdit,
 )
 
 import h5py
@@ -332,6 +335,8 @@ class InfantBrainViewer(BundleAnimationMixin, QMainWindow):
 
         self.parcellation = ParcellationStore(ROOT / "parcellation")
         self._parc_note = ""
+        self.ish_gene_map = None
+        self.ish_gene_symbol = None
 
         self.loreta_data = None
         self.connectome_data = None
@@ -475,6 +480,21 @@ class InfantBrainViewer(BundleAnimationMixin, QMainWindow):
             for rb in (self.parc_edges, self.parc_fill):
                 rb.setEnabled(False)
                 rb.setToolTip("Run prepare_infant_aal.py first (no parcellation/ folder found)")
+        parc_row.addSpacing(12)
+        parc_row.addWidget(QLabel("Gene:"))
+        self.ish_gene_input = QLineEdit()
+        self.ish_gene_input.setPlaceholderText("e.g. RELN, GAD1, SLC17A7")
+        self.ish_gene_input.setMaximumWidth(180)
+        self.ish_gene_input.setToolTip(
+            "Search the Allen Human Brain Atlas ISH experiments by gene symbol or name"
+        )
+        parc_row.addWidget(self.ish_gene_input)
+        self.ish_gene_button = QPushButton("ISH Gene map")
+        self.ish_gene_button.setToolTip(
+            "Query Allen Human Brain Atlas ISH data and project matching anatomical regions "
+            "onto the current Infant AAL cortical atlas"
+        )
+        parc_row.addWidget(self.ish_gene_button)
         parc_row.addStretch(1)
 
         eff_row = QHBoxLayout()
@@ -594,6 +614,8 @@ class InfantBrainViewer(BundleAnimationMixin, QMainWindow):
         )
 
         self.parc_group.idClicked.connect(self.update_view)
+        self.ish_gene_button.clicked.connect(self.on_ish_gene_map_clicked)
+        self.ish_gene_input.returnPressed.connect(self.on_ish_gene_map_clicked)
         self.effconn_checkbox.toggled.connect(self.on_effconn_toggled)
         self.effconn_combo.currentIndexChanged.connect(self.on_effconn_method_changed)
         self.effconn_change_file_btn.clicked.connect(self._change_effconn_file)
@@ -730,6 +752,296 @@ class InfantBrainViewer(BundleAnimationMixin, QMainWindow):
             self.eeg_panel.setVisible(True)
             total_w = max(self.view_splitter.width(), 900)
             self.view_splitter.setSizes([int(total_w * 0.35), int(total_w * 0.65)])
+
+
+    @staticmethod
+    def _allen_rma_json(criteria, timeout=25, include=None, num_rows="all"):
+        """Fetch JSON from the Allen RMA model endpoint using documented parameters."""
+        # Use the standard SectionDataSet REST endpoint and separate RMA
+        # parameters. The previous model::.../rma::include pipeline generated
+        # an invalid query for the Human ISH service.
+        base = "https://api.brain-map.org/api/v2/data/SectionDataSet/query.json"
+        params = {"criteria": criteria, "num_rows": str(num_rows)}
+        if include:
+            params["include"] = include
+        url = base + "?" + urllib.parse.urlencode(params)
+        request = urllib.request.Request(
+            url, headers={"User-Agent": "InfantBrainViewer/1.0"}
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        if payload.get("success") is False:
+            message = payload.get("msg", "Allen Atlas API query failed")
+            raise RuntimeError(str(message))
+        return payload.get("msg", [])
+
+    @staticmethod
+    def _normalise_region_text(value):
+        value = str(value or "").lower()
+        value = re.sub(r"\b(left|right|lh|rh|hemisphere)\b", " ", value)
+        value = re.sub(r"[^a-z0-9]+", " ", value)
+        return " ".join(value.split())
+
+    @classmethod
+    def _region_match_score(cls, allen_name, infant_name, allen_acronym="", infant_acronym=""):
+        """Conservative name/acronym similarity for cross-atlas ROI matching."""
+        aa = cls._normalise_region_text(allen_acronym)
+        ia = cls._normalise_region_text(infant_acronym)
+        if aa and ia and aa == ia:
+            return 1.0
+        a = cls._normalise_region_text(allen_name)
+        b = cls._normalise_region_text(infant_name)
+        aliases = {
+            "middle frontal gyrus": "frontal mid",
+            "superior frontal gyrus": "frontal sup",
+            "inferior frontal gyrus": "frontal inf",
+            "middle temporal gyrus": "temporal mid",
+            "superior temporal gyrus": "temporal sup",
+            "inferior temporal gyrus": "temporal inf",
+            "superior parietal lobule": "parietal sup",
+            "inferior parietal lobule": "parietal inf",
+            "precentral gyrus": "precentral",
+            "postcentral gyrus": "postcentral",
+            "parahippocampal gyrus": "parahippocampal",
+            "cingulate gyrus": "cingulum",
+            "calcarine cortex": "calcarine",
+            "lingual gyrus": "lingual",
+            "fusiform gyrus": "fusiform",
+            "angular gyrus": "angular",
+            "supramarginal gyrus": "supramarginal",
+        }
+        for phrase, replacement in aliases.items():
+            a = a.replace(phrase, replacement)
+            b = b.replace(phrase, replacement)
+        if not a or not b:
+            return 0.0
+        if a == b:
+            return 1.0
+        a_tokens, b_tokens = set(a.split()), set(b.split())
+        overlap = len(a_tokens & b_tokens) / max(1, min(len(a_tokens), len(b_tokens)))
+        sequence = difflib.SequenceMatcher(None, a, b).ratio()
+        return max(sequence, 0.72 * overlap)
+
+    def _query_allen_human_ish(self, gene):
+        """Retrieve Human ISH experiments for a gene via SectionDataSet.genes.
+
+        Allen's documented RMA syntax filters SectionDataSet through the
+        associated genes collection (genes[acronym$eq'...']). The indexed
+        pseudo-field gene_acronym is not a normal SectionDataSet criterion and
+        was the source of the API error seen in the earlier implementation.
+        """
+        safe_gene = re.sub(r"[^A-Za-z0-9_.-]", "", gene).upper()
+        if not safe_gene:
+            return []
+
+        # Keep this query deliberately small and use only documented model
+        # associations. Structure unionizes are not guaranteed for Human ISH;
+        # the specimen's tissue_location is the relevant anatomical metadata.
+        criteria = f"[failed$eqfalse],genes[acronym$eq'{safe_gene}']"
+        datasets = self._allen_rma_json(
+            criteria,
+            include="genes,products,specimen(structure,donor(organism))",
+            num_rows="all",
+        )
+
+        # If an exact symbol returns nothing, allow an exact gene-name match.
+        # Do not broaden to arbitrary substring matching: that can return
+        # unrelated genes and create misleading anatomical overlays.
+        if not datasets:
+            name_criteria = f"[failed$eqfalse],genes[name$il'%{safe_gene}%']"
+            datasets = self._allen_rma_json(
+                name_criteria,
+                include="genes,products,specimen(structure,donor(organism))",
+                num_rows="all",
+            )
+
+        mapped = []
+        for dataset in datasets if isinstance(datasets, list) else []:
+            products = dataset.get("products") or []
+            product_text = " ".join(
+                str(v)
+                for product in products if isinstance(product, dict)
+                for v in (product.get("name", ""), product.get("abbreviation", ""))
+            ).lower()
+
+            specimen = dataset.get("specimen") or {}
+            donor = specimen.get("donor") or {}
+            donor_organism = donor.get("organism") or {}
+            donor_text = " ".join(
+                str(donor.get(k, "")) for k in ("name", "age", "age_name")
+            ).lower() + " " + " ".join(
+                str(donor_organism.get(k, ""))
+                for k in ("name", "scientific_name")
+            ).lower()
+            human_evidence = (
+                "human" in product_text
+                or "homo sapiens" in donor_text
+                or "human" in str(dataset.get("name", "")).lower()
+            )
+            # Human ISH is curated under Human Brain Atlas study products.
+            # Exclude clearly non-human experiments, but retain records where
+            # the API omits product/donor metadata rather than falsely saying
+            # that the gene has no data.
+            if not human_evidence and (products or donor):
+                continue
+
+            specimen_structure = specimen.get("structure") or {}
+            tissue_location = (
+                specimen.get("tissue_location")
+                or specimen_structure.get("name")
+                or specimen_structure.get("acronym")
+                or ""
+            )
+            if tissue_location:
+                mapped.append({
+                    "name": str(tissue_location),
+                    "acronym": "",
+                    "value": 1.0,
+                    "dataset_id": dataset.get("id"),
+                })
+
+        return mapped
+
+    def _project_ish_regions_to_infant_aal(self, allen_regions):
+        """Map Allen human anatomical names to available Infant-AAL vertex labels."""
+        if not self.parcellation.available:
+            raise RuntimeError(
+                "Infant AAL data are unavailable. Prepare the parcellation first."
+            )
+        roi_catalog = {}
+        for age in (self._nearest_age(self.age_slider.value()),):
+            for hemi in ("left", "right"):
+                mesh = self._get_mesh(age, hemi, "outer")
+                if mesh is None:
+                    continue
+                labels = self.parcellation.get_labels(age, hemi, mesh.n_points)
+                if labels is None:
+                    continue
+                for label in np.unique(labels):
+                    if int(label) <= 0:
+                        continue
+                    info = self.parcellation.get_region_info(int(label))
+                    if not info:
+                        continue
+                    roi_catalog[(hemi, int(label))] = info
+
+        if not roi_catalog:
+            raise RuntimeError("No Infant AAL ROI labels are available for this age.")
+
+        # Average duplicate Allen records per structure before matching.
+        by_region = {}
+        for item in allen_regions:
+            key = (item["name"], item.get("acronym", ""))
+            by_region.setdefault(key, []).append(float(item["value"]))
+        allen_unique = [
+            {"name": name, "acronym": acronym, "value": float(np.mean(values))}
+            for (name, acronym), values in by_region.items()
+        ]
+
+        projected = {}
+        for allen in allen_unique:
+            side_text = (allen["name"] + " " + allen.get("acronym", "")).lower()
+            if re.search(r"\b(left|lh)\b", side_text):
+                target_hemis = ("left",)
+            elif re.search(r"\b(right|rh)\b", side_text):
+                target_hemis = ("right",)
+            else:
+                target_hemis = ("left", "right")
+
+            for target_hemi in target_hemis:
+                best_key, best_score = None, 0.0
+                for key, info in roi_catalog.items():
+                    if key[0] != target_hemi:
+                        continue
+                    score = self._region_match_score(
+                        allen["name"], info.get("full_name", ""),
+                        allen.get("acronym", ""), info.get("acronym", ""),
+                    )
+                    if score > best_score:
+                        best_key, best_score = key, score
+                # Deliberately reject weak semantic matches rather than
+                # colouring an unrelated Infant-AAL parcel.
+                if best_key is not None and best_score >= 0.45:
+                    projected.setdefault(best_key, []).append(allen["value"])
+
+        return {
+            key: float(np.mean(values)) for key, values in projected.items()
+        }
+
+    def on_ish_gene_map_clicked(self):
+        gene = self.ish_gene_input.text().strip()
+        if not gene:
+            QMessageBox.information(self, "ISH Gene map", "Enter a gene symbol or name.")
+            return
+
+        # A new query replaces any previous gene overlay. A no-hit query leaves
+        # the cortical atlas clean, as requested.
+        self.ish_gene_map = None
+        self.ish_gene_symbol = None
+        self.loreta_data = None
+        self.connectome_data = None
+        self.effconn_matrix = None
+        self.effconn_nodes = None
+        self.effconn_checkbox.blockSignals(True)
+        self.effconn_checkbox.setChecked(False)
+        self.effconn_checkbox.blockSignals(False)
+        self.connectome_checkbox.blockSignals(True)
+        self.connectome_checkbox.setChecked(False)
+        self.connectome_checkbox.blockSignals(False)
+        self.tracts_checkbox.blockSignals(True)
+        self.tracts_checkbox.setChecked(False)
+        self.tracts_checkbox.blockSignals(False)
+        self.animate_checkbox.blockSignals(True)
+        self.animate_checkbox.setChecked(False)
+        self.animate_checkbox.blockSignals(False)
+        self.eeg_panel.setVisible(False)
+        self.update_view()
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        self.status.showMessage(f"Querying Allen Human Brain Atlas ISH for {gene}…")
+        QApplication.processEvents()
+        try:
+            records = self._query_allen_human_ish(gene)
+            if not records:
+                self.status.showMessage(
+                    f"No Allen Human Brain Atlas ISH data found for {gene}.", 7000
+                )
+                self.roi_info_label.setText(
+                    f"No Human Brain Atlas ISH experiment found for “{gene}”."
+                )
+                return
+            projected = self._project_ish_regions_to_infant_aal(records)
+            if not projected:
+                self.status.showMessage(
+                    f"{gene}: Allen returned ISH data, but no Infant AAL regions could be matched.",
+                    8000,
+                )
+                self.roi_info_label.setText(
+                    f"Allen returned {len(records)} ISH region records for {gene}, "
+                    "but none matched Infant AAL with sufficient confidence."
+                )
+                return
+            self.ish_gene_map = projected
+            self.ish_gene_symbol = gene.upper()
+            self.update_view()
+            self.status.showMessage(
+                f"Allen Human ISH · {gene.upper()} · mapped to "
+                f"{len(projected)} Infant AAL ROI(s)", 10000
+            )
+            self.roi_info_label.setText(
+                f"ALLEN HUMAN BRAIN ATLAS ISH · {gene.upper()} — "
+                f"{len(projected)} approximated Infant AAL ROI(s). "
+                "Click a cortical region for its Infant AAL label."
+            )
+        except Exception as exc:
+            traceback.print_exc()
+            QMessageBox.warning(
+                self, "ISH Gene map",
+                f"Could not retrieve or map Allen ISH data:\n\n{type(exc).__name__}: {exc}"
+            )
+            self.status.showMessage("Allen ISH query failed.", 7000)
+        finally:
+            QApplication.restoreOverrideCursor()
 
     def _update_age_label(self, value):
         self.age_label.setText(f"{int(value)} months")
@@ -1839,7 +2151,12 @@ class InfantBrainViewer(BundleAnimationMixin, QMainWindow):
         self._selected_roi_actor = None
         self._selected_roi = None
         if hasattr(self, "roi_info_label"):
-            if parc_mode:
+            if self.ish_gene_map:
+                self.roi_info_label.setText(
+                    f"ALLEN HUMAN BRAIN ATLAS ISH · {self.ish_gene_symbol} — "
+                    "approximated Infant AAL regions highlighted"
+                )
+            elif parc_mode:
                 self.roi_info_label.setText(
                     "Click a cortical region to display its acronym, anatomical name and hemisphere."
                 )
@@ -1957,6 +2274,47 @@ class InfantBrainViewer(BundleAnimationMixin, QMainWindow):
 
                     if parc_mode:
                         self._add_parcellation(age, hemi, mesh, parc_mode)
+
+                    # Allen Human ISH values are mapped to the nearest
+                    # semantically corresponding Infant-AAL ROI and displayed
+                    # as a surface overlay. Unmatched regions remain transparent.
+                    if self.ish_gene_map:
+                        gene_labels = self.parcellation.get_labels(
+                            age, hemi, mesh.n_points
+                        )
+                        if gene_labels is not None:
+                            gene_values = np.full(mesh.n_points, np.nan, dtype=float)
+                            for (mapped_hemi, roi_label), expression in self.ish_gene_map.items():
+                                if mapped_hemi == hemi:
+                                    gene_values[gene_labels == int(roi_label)] = expression
+                            if np.isfinite(gene_values).any():
+                                gene_mesh = mesh.copy()
+                                gene_mesh["allen_ish_expression"] = gene_values
+                                self.plotter.add_mesh(
+                                    gene_mesh,
+                                    scalars="allen_ish_expression",
+                                    cmap="plasma",
+                                    clim=[
+                                        float(np.nanmin(gene_values)),
+                                        float(np.nanmax(gene_values))
+                                        if float(np.nanmax(gene_values)) > float(np.nanmin(gene_values))
+                                        else float(np.nanmin(gene_values)) + 1e-6,
+                                    ],
+                                    nan_opacity=0.0,
+                                    opacity=0.92,
+                                    show_scalar_bar=True,
+                                    scalar_bar_args={
+                                        "title": f"Allen ISH · {self.ish_gene_symbol}",
+                                        "color": "white",
+                                        "title_font_size": 14,
+                                        "label_font_size": 12,
+                                        "n_labels": 4,
+                                    },
+                                    smooth_shading=True,
+                                    lighting=False,
+                                    reset_camera=False,
+                                    name=f"allen_ish_{hemi}",
+                                )
 
                 if show_tracts:
                     try:
