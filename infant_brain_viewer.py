@@ -32,6 +32,9 @@ from .bundle_animation import BundleAnimationMixin
 from .edf_quality import show_edf_quality_dialog
 from .edf_preprocess import show_edf_preprocess_dialog
 from .parcellation import ParcellationStore
+from .tract_selector import (
+    ALL_TRACTS, TractSelectorPanel, read_tract_groups, tract_label,
+)
 
 ROOT = Path(__file__).resolve().parent
 MANIFEST = ROOT / "atlas.json"
@@ -252,7 +255,7 @@ def fit_template_to_brain(scalp, electrode_positions, reference_mesh,
     return scalp, {name: f(pos) for name, pos in electrode_positions.items()}
 
 
-def fit_tracts_to_brain(tracts, reference_mesh, margin=0.95):
+def fit_tracts_to_brain(tracts, reference_mesh, margin=0.95, source_bounds=None):
     tracts = tracts.copy()
 
     b = np.asarray(reference_mesh.bounds)
@@ -260,7 +263,9 @@ def fit_tracts_to_brain(tracts, reference_mesh, margin=0.95):
     b_size = b_hi - b_lo
     b_center = (b_lo + b_hi) / 2
 
-    t = np.asarray(tracts.bounds)
+    # Use the whole-atlas bounds, so a single tract keeps its true size and
+    # position instead of being stretched to fill the brain.
+    t = np.asarray(tracts.bounds if source_bounds is None else source_bounds)
     t_lo, t_hi = t[[0, 2, 4]], t[[1, 3, 5]]
     t_size = np.maximum(t_hi - t_lo, 1e-6)
     t_center = (t_lo + t_hi) / 2
@@ -539,7 +544,13 @@ class InfantBrainViewer(BundleAnimationMixin, QMainWindow):
         self.view_splitter.setStretchFactor(0, 1)
         self.view_splitter.setStretchFactor(1, 2)
         self.view_splitter.setCollapsible(1, False)
-        layout.addWidget(self.view_splitter, stretch=1)
+        view_area = QHBoxLayout()
+        layout.addLayout(view_area, stretch=1)
+        view_area.addWidget(self.view_splitter, stretch=1)
+
+        self.tract_panel = TractSelectorPanel()
+        self.tract_panel.setVisible(False)
+        view_area.addWidget(self.tract_panel)
 
         view_row = QHBoxLayout()
         layout.addLayout(view_row)
@@ -599,6 +610,7 @@ class InfantBrainViewer(BundleAnimationMixin, QMainWindow):
         self.electrodes_checkbox.toggled.connect(self.update_view)
         self.tracts_checkbox.toggled.connect(self.update_view)
         self.animate_checkbox.toggled.connect(self.update_view)
+        self.tract_panel.tractSelected.connect(self.on_tract_selected)
         self.loreta_checkbox.clicked.connect(self.on_loreta_toggled)
         self.connectome_checkbox.toggled.connect(self.update_view)
         self.dynamic_loreta_button.clicked.connect(self.on_dynamic_loreta_clicked)
@@ -1506,7 +1518,9 @@ class InfantBrainViewer(BundleAnimationMixin, QMainWindow):
         progress.setMinimumDuration(0)
         progress.setValue(0)
 
-        parts = []
+        MAX_FIBERS_PER_CLUSTER = 100  # limits memory use
+        parts = {}
+        bounds = []
         for i, path in enumerate(files):
             progress.setValue(i)
             if progress.wasCanceled():
@@ -1517,36 +1531,76 @@ class InfantBrainViewer(BundleAnimationMixin, QMainWindow):
             try:
                 m = pv.read(str(path))
                 if m.n_points > 0:
+                    bounds.append(m.bounds)
                     m.cell_data["cluster_id"] = np.full(m.n_cells, i, dtype=np.int32)
-                    parts.append(m)
-            except Exception:
-                pass
+                    if m.n_cells > MAX_FIBERS_PER_CLUSTER:
+                        keep = np.linspace(
+                            0, m.n_cells - 1, MAX_FIBERS_PER_CLUSTER
+                        ).astype(int)
+                        m = m.extract_cells(keep)
+                    parts[path.name.lower()] = m
+            except Exception as exc:
+                print(f"Could not read {path.name}: {exc}")
 
         if not parts:
             progress.close()
             self.tract_load_errors["_empty"] = "all reads failed"
             return
 
-        progress.setLabelText("Merging meshes...")
+        progress.setLabelText("Reading anatomical tract definitions...")
         progress.setValue(len(files))
         QApplication.processEvents()
 
-        merged = parts[0]
-        for i in range(1, len(parts), 100):
-            merged = pv.merge([merged] + parts[i:i + 100], merge_points=False)
+        groups = {
+            code: sorted(names & parts.keys())
+            for code, names in read_tract_groups(TRACT_DIR).items()
+            if names & parts.keys()
+        }
+        if not groups:
+            print(f"No usable T_*.mrml files in {TRACT_DIR}; only 'All tracts' offered.")
 
-        progress.setLabelText("Subsampling fibers...")
-        progress.setValue(len(files) + 1)
-        QApplication.processEvents()
+        b = np.asarray(bounds)
+        full_bounds = np.empty(6)
+        full_bounds[0::2] = b[:, 0::2].min(axis=0)
+        full_bounds[1::2] = b[:, 1::2].max(axis=0)
 
-        TARGET_FIBERS = 2000
-        if merged.n_cells > TARGET_FIBERS:
-            stride = max(1, merged.n_cells // TARGET_FIBERS)
-            merged = merged.extract_cells(list(range(0, merged.n_cells, stride)))
-
-        self.tract_cache["merged"] = merged
+        self.tract_cache = {
+            "parts": parts,
+            "groups": groups,
+            "bounds": full_bounds,
+            "selections": {},
+        }
+        self.tract_panel.set_tracts(groups)
         progress.setValue(len(files) + 2)
         progress.close()
+
+    def _selected_tract_mesh(self):
+        """Merged, subsampled fibers of the tract chosen in the side panel."""
+        code = self.tract_panel.selected
+        cache = self.tract_cache["selections"]
+        if code not in cache:
+            all_parts = self.tract_cache["parts"]
+            names = (
+                sorted(all_parts) if code == ALL_TRACTS
+                else self.tract_cache["groups"][code]
+            )
+            parts = [all_parts[n] for n in names]
+
+            merged = parts[0]
+            for i in range(1, len(parts), 100):
+                merged = pv.merge([merged] + parts[i:i + 100], merge_points=False)
+
+            TARGET_FIBERS = 2000
+            stride = max(1, merged.n_cells // TARGET_FIBERS)
+            cache[code] = merged.extract_cells(np.arange(0, merged.n_cells, stride))
+        return cache[code]
+
+    def on_tract_selected(self, _code):
+        # Redraw without losing the current rotation and zoom.
+        previous = self._saved_camera
+        self._saved_camera = self.plotter.camera_position
+        self.update_view()
+        self._saved_camera = previous
 
     def _configure_lighting(self):
         try:
@@ -2320,7 +2374,7 @@ class InfantBrainViewer(BundleAnimationMixin, QMainWindow):
                     try:
                         self._load_tracts()
                         if self.tract_cache:
-                            tract_mesh = self.tract_cache["merged"]
+                            tract_mesh = self._selected_tract_mesh()
 
                             reference_parts = []
                             for hemi_ref in ("left", "right"):
@@ -2335,7 +2389,8 @@ class InfantBrainViewer(BundleAnimationMixin, QMainWindow):
                                     else reference_parts[0].merge(reference_parts[1:])
                                 )
                                 tract_display = fit_tracts_to_brain(
-                                    tract_mesh, reference, margin=0.95
+                                    tract_mesh, reference, margin=0.95,
+                                    source_bounds=self.tract_cache["bounds"],
                                 )
                             else:
                                 tract_display = tract_mesh
@@ -2364,6 +2419,7 @@ class InfantBrainViewer(BundleAnimationMixin, QMainWindow):
                         print(f"Tract rendering failed: {exc}")
 
                 tracts_ready = show_tracts and bool(self.tract_cache)
+                self.tract_panel.setVisible(tracts_ready)
                 if not tracts_ready and self.animate_checkbox.isChecked():
                     self.animate_checkbox.blockSignals(True)
                     self.animate_checkbox.setChecked(False)
@@ -2395,7 +2451,7 @@ class InfantBrainViewer(BundleAnimationMixin, QMainWindow):
                 if show_electrodes:
                     extras.append("scalp+electrodes")
                 if show_tracts and self.tract_cache:
-                    extras.append("tracts")
+                    extras.append(f"tracts: {tract_label(self.tract_panel.selected)}")
                 if show_animate and show_tracts:
                     extras.append("animation")
                 if self.loreta_data is not None:
