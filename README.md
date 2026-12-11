@@ -2,7 +2,8 @@
 
 A Python desktop application for visualizing infant brain surfaces from 1 to 72 months (at 3-month intervalls), scalp and EEG electrode positions, and brain tractography, LORETA scores, connectome, effective connectivity, in a shared 3D view. The viewer supports age-specific infant templates and can optionally compute and display effective connectivity from EEG recordings.
 
-[Limited live demo](https://infantconnect.streamlit.app/)
+[Limited live demo](https://infantconnect.streamlit.app/)  
+[![PyPI version](https://img.shields.io/pypi/v/yabplot.svg)](https://pypi.org/project/yabplot/)
 
 ## Features
 
