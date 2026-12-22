@@ -229,6 +229,7 @@ def load_mne_infant_scalp(template_name):
 def fit_template_to_brain(scalp, electrode_positions, reference_mesh,
                           margin=(1.12, 1.10), clearance=0.03):
     scalp = scalp.copy()
+    # Placing electrode positions (3D coords) in numpy array (row by row) 
     E = np.vstack(list(electrode_positions.values()))
     e_lo, e_hi = E.min(axis=0), E.max(axis=0)
     b = np.asarray(reference_mesh.bounds)
