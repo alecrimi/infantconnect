@@ -1,0 +1,9 @@
+__pycache__
+.venv
+parcellation
+qc
+tract_atlases
+data
+UNC_parcellation
+atlas.json
+mne_templates
