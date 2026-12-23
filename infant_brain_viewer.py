@@ -158,8 +158,12 @@ def fetch_scalp_and_montage(template_name, subjects_dir):
 
 
 def load_mne_infant_scalp(template_name):
+    """
+    Loading scalp and electrode positions for given infant age (electrode positions are tied with scalp)
+    """
     subject_dir = fetch_scalp_and_montage(template_name, MNE_SUBJECTS_DIR)
 
+    # Get the first file from SCALP_ZIP_CANDIDATES (usually outer_skin.surf)
     scalp_path = next(
         (subject_dir / s for s in SCALP_ZIP_CANDIDATES
          if (subject_dir / s).is_file()), None,
@@ -167,6 +171,7 @@ def load_mne_infant_scalp(template_name):
     if scalp_path is None:
         raise FileNotFoundError(f"No scalp surface in {subject_dir}")
 
+    # Read the scalp from picked file
     vertices, faces = mne.read_surface(str(scalp_path))
     faces_pv = np.column_stack((np.full(len(faces), 3), faces)).ravel()
     scalp = pv.PolyData(vertices, faces_pv)
@@ -183,19 +188,24 @@ def load_mne_infant_scalp(template_name):
     )
 
     if fif_path is not None:
+        # Reading montages from .fif file. File contains channel names, electrode positions and fiducials positions
         montage = mne.channels.read_dig_fif(str(fif_path), verbose="error")
+        # Rename channels to match application naming convention
         montage.rename_channels(
             {f"EEG{i:03d}": name for i, name in enumerate(names, start=1)}
         )
+        # Get electrode positions. Saved in mm so they need rescaling (multiplication by 1000)
         positions = montage.get_positions()["ch_pos"]
         raw_positions = {
             name: np.asarray(positions[name], dtype=float) * 1000.0
             for name in names if name in positions
         }
     elif surf_path is not None:
+        # Loading electrode positions from .surf file in case of .fif absence
         verts, _ = mne.read_surface(str(surf_path))
         if len(verts) < len(names):
             raise ValueError(f"{surf_path} has {len(verts)} vertices")
+        # Positions do not need rescaling. Same coordinate system as in scalp
         raw_positions = {
             name: np.asarray(verts[i], dtype=float)
             for i, name in enumerate(names)
@@ -203,6 +213,7 @@ def load_mne_infant_scalp(template_name):
     else:
         raise FileNotFoundError(f"No montage in {subject_dir}")
 
+    # Matching electrodes with nearest points on the scalp
     electrode_positions = {}
     for name, p_mm in raw_positions.items():
         idx = scalp.find_closest_point(p_mm)
@@ -222,6 +233,7 @@ def load_mne_infant_scalp(template_name):
         except Exception:
             pass
 
+    # Infering fiducials from scalp
     if not fiducials:
         fiducials = {
             'nasion': scalp.points[np.argmax(scalp.points[:, 1])] / 1000.0,
