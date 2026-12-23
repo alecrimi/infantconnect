@@ -228,20 +228,28 @@ def load_mne_infant_scalp(template_name):
 
 def fit_template_to_brain(scalp, electrode_positions, reference_mesh,
                           margin=(1.12, 1.10), clearance=0.03):
+    """
+    Performs simplified registration of scalp template (and electrodes) with reference_mesh (cortex)
+    """
     scalp = scalp.copy()
     # Placing electrode positions (3D coords) in numpy array (row by row) 
     E = np.vstack(list(electrode_positions.values()))
+    # Calculating lowest and highest values in columns (for each dimension) (getting bounds of electrodes)
     e_lo, e_hi = E.min(axis=0), E.max(axis=0)
+    # Getting bounds of cortex (reference mesh)
     b = np.asarray(reference_mesh.bounds)
     b_lo, b_hi = b[[0, 2, 4]], b[[1, 3, 5]]
 
+    # Calculating size of the electrodes bounding box in dimensions X, Y
     ex = max(e_hi[0] - e_lo[0], 1e-6)
     ey = max(e_hi[1] - e_lo[1], 1e-6)
 
+    # Calculate the scaling that will be applied to scalp in order to match with cortex
     sx = margin[0] * (b_hi[0] - b_lo[0]) / ex
     sy = margin[1] * (b_hi[1] - b_lo[1]) / ey
     scale = np.array([sx, sy, 0.5 * (sx + sy)])
 
+    # Calculate values for translation. Scalp is lifted down to make the cortex appear at the top
     src = np.array([(e_lo[0] + e_hi[0]) / 2, (e_lo[1] + e_hi[1]) / 2, e_hi[2]])
     dst = np.array([
         (b_lo[0] + b_hi[0]) / 2,
@@ -249,6 +257,7 @@ def fit_template_to_brain(scalp, electrode_positions, reference_mesh,
         b_hi[2] + clearance * (b_hi[2] - b_lo[2]),
     ])
 
+    # Linear transformation applied to every point of the scalp to registrate it with cortex
     def f(p):
         return (np.asarray(p, dtype=float) - src) * scale + dst
 
