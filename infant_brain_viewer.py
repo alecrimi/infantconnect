@@ -101,10 +101,15 @@ def _find_zip_entry(zf, suffix):
 
 
 def fetch_scalp_and_montage(template_name, subjects_dir):
+    """
+    Function to fetch scalp and electrode montages from the web
+    """
+    # Prepare directory for fetched files
     subject = SUBJECT_DIR_NAMES[template_name]
     subject_dir = Path(subjects_dir) / subject
     subject_dir.mkdir(parents=True, exist_ok=True)
 
+    # Using cached files if present
     has_scalp = any((subject_dir / s).is_file() for s in SCALP_ZIP_CANDIDATES)
     has_montage = any((subject_dir / s).is_file() for s in MONTAGE_ALL_CANDIDATES)
     has_inner = any((subject_dir / s).is_file() for s in SKULL_ZIP_CANDIDATES if "inner" in s)
@@ -113,6 +118,7 @@ def fetch_scalp_and_montage(template_name, subjects_dir):
     if has_scalp and has_montage and has_inner and has_outer:
         return subject_dir
 
+    # Fetch templates from github
     zip_path = Path(subjects_dir) / f"{subject}.zip"
     if not zip_path.is_file():
         print(f"[{template_name}] downloading {subject}.zip ...")
