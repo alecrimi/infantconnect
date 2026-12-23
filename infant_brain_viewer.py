@@ -2583,6 +2583,10 @@ class InfantBrainViewer(BundleAnimationMixin, QMainWindow):
                                 reset_camera=False,
                             )
                             if electrodes_fit:
+                                """
+                                Creating spheres representing electrodes which are placed slightly further from the scalp
+                                in a direction along an axis to the center of the scalp.
+                                """
                                 names = list(electrodes_fit.keys())
                                 pts = np.vstack([electrodes_fit[n] for n in names])
 
